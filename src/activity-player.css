@@ -44,7 +44,8 @@
 .instructor-review-question .math-answer-input[data-answer-key] .answer-key-input-icon svg{width:20px;height:20px}
 .instructor-review-question .player-fill-question .math-answer-input{width:192px}
 .instructor-review-question .player-fill-question .math-answer-input input{width:100%;height:40px}
-.player-question-main{flex:1;min-width:0}
+.player-question-main{position:relative;flex:1;min-width:0}
+.player-question-main:has(.player-review-panel){overflow:hidden}
 .player-question-main.player-question-integrated{flex:0 1 1120px;width:100%;max-width:1120px;margin-inline:0}
 .player-progress{display:flex;flex-direction:column;gap:4px}
 .player-question-counter{display:flex;align-items:center;min-height:24px;font-size:16px;font-weight:400;line-height:24px}
@@ -106,9 +107,30 @@
 .player-tool-buttons{display:flex;flex-direction:column;gap:24px}
 .player-tools button{display:flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;background:transparent;cursor:pointer;border-radius:4px}
 .player-tools button img{display:block}
+.player-tools button[aria-expanded=true]{background:#e8fbfe;color:var(--brand-teal)}
 .player-tools button[aria-pressed=true]{background:#c9f5fd;outline:2px solid var(--brand-teal);outline-offset:4px}
 .player-tools.is-collapsed{width:32px;flex-basis:32px;padding:16px 4px}
 .player-tools.is-collapsed .player-rail-toggle img{transform:rotate(180deg)}
+.player-review-panel{position:absolute;inset:0;z-index:1;box-sizing:border-box;display:flex;flex-direction:column;background:var(--page-bg);animation:player-review-slide-in 300ms cubic-bezier(.22,1,.36,1) both}
+@keyframes player-review-slide-in{from{transform:translateX(100%)}to{transform:translateX(0)}}
+.player-review-heading{display:flex;align-items:center;justify-content:space-between;min-height:50px;padding:0 16px;border-bottom:1px solid var(--border)}
+.player-review-heading h2{margin:0;font-size:22px;font-weight:400;line-height:30px}
+.player-review-heading button{width:32px;height:32px;padding:0;background:transparent;color:var(--brand-navy);font-size:26px;line-height:1;cursor:pointer}
+.player-review-content{display:flex;flex:1 1 auto;flex-direction:column;padding:14px 16px 24px;min-height:0}
+.player-review-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:22px;color:var(--text-subdued);font-size:14px}
+.player-review-filters label{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+.player-review-filters input{width:18px;height:18px;margin:0;accent-color:var(--brand-navy);cursor:pointer}
+.player-review-grid{display:grid;flex:1 1 auto;grid-template-columns:repeat(auto-fill,minmax(min(112px,100%),1fr));align-content:start;gap:0;min-height:0;overflow-x:hidden;overflow-y:auto}
+.player-review-grid:has(.player-review-tile){grid-auto-rows:64px}
+.player-review-footer{display:flex;justify-content:center;padding:8px 16px}
+.player-review-tile{box-sizing:border-box;position:relative;display:flex;align-items:center;justify-content:center;min-height:64px;margin:0 -1px -1px 0;border:1px solid var(--border-strong);background:var(--surface);color:var(--text-subdued);font-size:22px;cursor:pointer}
+.player-review-tile:hover{z-index:1;background:#e8fbfe}
+.player-review-tile.is-answered{border-bottom:5px solid #788596;padding-top:4px}
+.player-review-tile.is-current{z-index:2;border-bottom:5px solid var(--brand-navy);padding-top:4px}
+.player-review-tile.is-current::after{position:absolute;bottom:0;left:calc(50% - 6px);width:12px;height:8px;background:var(--brand-navy);clip-path:polygon(50% 0,100% 100%,0 100%);content:""}
+.player-review-tile img{position:absolute;right:5px;top:5px;width:16px;height:16px}
+.player-review-empty{grid-column:1/-1;margin:0;color:var(--text-subdued);font-size:14px}
+@media (prefers-reduced-motion:reduce){.player-review-panel{animation:none}}
 .player-tool-panel{position:absolute;right:64px;top:0;z-index:2;width:280px;max-width:calc(100% - 80px);padding:16px;border:1px solid var(--border);border-radius:8px;box-shadow:0 4px 12px #0002;background:white;font-size:14px}
 .player-tool-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .player-tool-heading h2{margin:0;font-size:16px;line-height:24px}

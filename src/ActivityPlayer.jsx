@@ -1,5 +1,5 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
-import { Button, ButtonColor, ButtonSize, ButtonVariant, InputMessage, Modal, ModalSize, ThemeContext } from 'react-magma-dom';
+import { Button, ButtonColor, ButtonSize, ButtonVariant, InputMessage, ThemeContext } from 'react-magma-dom';
 import { WarningIcon } from 'react-magma-icons';
 import ActivitySettingsModal, { useActivitySettings } from './ActivitySettingsModal';
 import { activityHref } from './activityNavigation';
@@ -72,6 +72,21 @@ function InstructorQuestionReview({ activity, question, index, total }) {
   </article>;
 }
 
+function hasStartedQuestion(response) {
+  if (!response) return false;
+  if (response.text?.trim() || response.choice || response.selections?.length) return true;
+  return Object.values(response.values || {}).some((value) => {
+    if (typeof value !== 'string' || !value.trim() || value === '[]') return false;
+    if (value.startsWith('{')) {
+      try {
+        const graph = JSON.parse(value);
+        if (Array.isArray(graph.objects)) return Boolean(graph.noSolution || graph.objects.length);
+      } catch { /* Other answer formats can be plain text. */ }
+    }
+    return true;
+  });
+}
+
 export default function ActivityPlayer({ chapter, section, activity: originalActivity, onBack, backLabel = 'Back', onActivityChange, sessionKey }) {
   const theme = useContext(ThemeContext);
   const activityKey = sessionKey || originalActivity.stableKey || `${chapter}/${section}/${originalActivity.id || originalActivity.title}`;
@@ -83,21 +98,24 @@ export default function ActivityPlayer({ chapter, section, activity: originalAct
   const [view, setView] = useState('instructor');
   const [sessionsByView, setSessionsByView] = useState(() => {
     const previous = (sessionKey ? playerSessions.get(`${activityKey}/instructor`) || playerSessions.get(activityKey) : getCourseState().sessions?.[activityKey]) || {};
+    const submittedStudent = previous.submittedFrom === 'student' ? previous : null;
+    const previousInstructor = submittedStudent ? {} : previous;
     const emptySession = { current: 0, answers: {}, flags: [] };
     // The student preview is intentionally separate and transient: it must not
     // inherit responses entered or submitted in the instructor preview.
     return {
-      instructor: { ...emptySession, ...previous, current: 0, answers: previous.answers || {}, flags: previous.flags || [] },
-      student: emptySession,
+      instructor: { ...emptySession, ...previousInstructor, current: 0, answers: previousInstructor.answers || {}, flags: previousInstructor.flags || [] },
+      student: submittedStudent ? { ...emptySession, ...submittedStudent, current: 0 } : emptySession,
     };
   });
   const session = sessionsByView[view];
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [tool, setTool] = useState(null);
+  const [reviewFromPagination, setReviewFromPagination] = useState(false);
+  const [reviewFilters, setReviewFilters] = useState([]);
   const [railOpen, setRailOpen] = useState(true);
   const [largeText, setLargeText] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [finishOpen, setFinishOpen] = useState(false);
   const [savingQuestionId, setSavingQuestionId] = useState(null);
   const headingRef = useRef(null);
   const question = questions[session.current];
@@ -132,18 +150,28 @@ export default function ActivityPlayer({ chapter, section, activity: originalAct
     ? !hasResponse
     : allAttemptsExhausted || (!retryPending && (!fields.length || !hasResponse));
   const flagged = session.flags.includes(question.id);
-  const answered = questions.filter((item) => isQuestionAnswered(item, session.answers[item.id])).length;
+  const reviewQuestions = questions.map((item, index) => {
+    const response = session.answers[item.id];
+    return {
+      item,
+      index,
+      flagged: session.flags.includes(item.id),
+      status: isQuestionAnswered(item, response) ? 'answered' : hasStartedQuestion(response) ? 'partial' : 'unattempted',
+    };
+  }).filter(({ flagged: isFlagged, status }) => !reviewFilters.length || reviewFilters.some((filter) => filter === 'flagged' ? isFlagged : filter === status));
+  const toggleReviewFilter = (filter) => setReviewFilters((current) => current.includes(filter) ? current.filter((value) => value !== filter) : [...current, filter]);
   const updateSession = (change) => setSessionsByView((currentSessions) => {
     const current = currentSessions[view];
     const next = { ...current, ...change(current) };
     playerSessions.set(`${activityKey}/${view}`, next);
     return { ...currentSessions, [view]: next };
   });
-  useEffect(() => { if (!sessionKey && view === 'instructor') saveCourseState({ sessions: { ...getCourseState().sessions, [activityKey]: session } }); }, [session, activityKey, sessionKey, view]);
+  useEffect(() => { if (!sessionKey && view === 'instructor' && getCourseState().sessions?.[activityKey]?.submittedFrom !== 'student') saveCourseState({ sessions: { ...getCourseState().sessions, [activityKey]: session } }); }, [session, activityKey, sessionKey, view]);
   const updateAnswer = (field, value) => updateSession((current) => ({ answers: { ...current.answers, [question.id]: { ...current.answers[question.id], [field]: value } }, feedback: { ...current.feedback, [question.id]: null } }));
   const goToQuestion = (current) => {
     updateSession(() => ({ current }));
     setTool(null);
+    setReviewFromPagination(false);
     headingRef.current?.focus();
   };
   useEffect(() => {
@@ -153,7 +181,12 @@ export default function ActivityPlayer({ chapter, section, activity: originalAct
     return () => { document.title = previous; };
   }, [activity.title]);
   const back = onBack || (() => { window.location.hash = activityHref(chapter, section, originalActivity.id || originalActivity.originalTitle || originalActivity.title); });
-  const finish = () => { if (!sessionKey && view === 'instructor') { const completed = { ...session, completedAt: new Date().toISOString() }; playerSessions.set(`${activityKey}/${view}`, completed); saveCourseState({ sessions: { ...getCourseState().sessions, [activityKey]: completed } }); } back(); };
+  const finishActivity = () => {
+    const completed = { ...session, completedAt: new Date().toISOString(), submittedFrom: 'student' };
+    playerSessions.set(`${activityKey}/student`, completed);
+    if (!sessionKey) saveCourseState({ sessions: { ...getCourseState().sessions, [activityKey]: completed } });
+    back();
+  };
   const gradeQuestion = () => {
     if (hideQuestionResources) {
       setSavingQuestionId(question.id);
@@ -214,8 +247,23 @@ export default function ActivityPlayer({ chapter, section, activity: originalAct
           {questions.map((item, index) => <InstructorQuestionReview key={item.id} activity={activity} question={item} index={index} total={questions.length} />)}
         </section> : <>
         <div className={`player-question-main${alternativeLayout ? ' player-question-integrated' : ''}${hideQuestionResources ? ' player-question-integrated--test' : ''}`} style={{ '--border': theme.colors.border, '--field-validation-color': theme.colors.danger }}>
-          <div className="player-progress"><div ref={headingRef} tabIndex={-1} className="player-question-counter" role="heading" aria-level={2} aria-live="polite"><span>{session.current + 1} of {questions.length}</span><span className="player-counter-divider" aria-hidden="true">|</span><span>{question.points} {question.points === 1 ? 'Point' : 'Points'}</span></div><div className="player-progress-track" role="progressbar" aria-label="Question position" aria-valuemin={0} aria-valuemax={questions.length} aria-valuenow={session.current + 1}><span style={{ width: `${(session.current + 1) / questions.length * 100}%` }} /></div></div>
-          <div className={alternativeLayout ? 'question-surface' : undefined}>
+          <div className="player-progress" aria-hidden={tool === 'questions'} inert={tool === 'questions' ? '' : undefined}><div ref={headingRef} tabIndex={-1} className="player-question-counter" role="heading" aria-level={2} aria-live="polite"><span>{session.current + 1} of {questions.length}</span><span className="player-counter-divider" aria-hidden="true">|</span><span>{question.points} {question.points === 1 ? 'Point' : 'Points'}</span></div><div className="player-progress-track" role="progressbar" aria-label="Question position" aria-valuemin={0} aria-valuemax={questions.length} aria-valuenow={session.current + 1}><span style={{ width: `${(session.current + 1) / questions.length * 100}%` }} /></div></div>
+          {tool === 'questions' && <section className="player-review-panel" id="player-review-panel" aria-label="Review questions">
+            <div className="player-review-heading"><h2>Review</h2><button type="button" aria-label="Close review" onClick={() => setTool(null)}>×</button></div>
+            <div className="player-review-content">
+              <div className="player-review-filters" role="group" aria-label="Filter questions">
+                <label><input type="checkbox" checked={reviewFilters.includes('flagged')} onChange={() => toggleReviewFilter('flagged')} />Flagged</label>
+                <label><input type="checkbox" checked={reviewFilters.includes('unattempted')} onChange={() => toggleReviewFilter('unattempted')} />Unattempted</label>
+                <label><input type="checkbox" checked={reviewFilters.includes('partial')} onChange={() => toggleReviewFilter('partial')} />Partially Attempted</label>
+              </div>
+              <div className="player-review-grid" aria-label="Questions">
+                {reviewQuestions.map(({ item, index, flagged: isFlagged, status }) => <button key={item.id} type="button" className={`player-review-tile${status === 'answered' ? ' is-answered' : ''}${index === session.current ? ' is-current' : ''}`} aria-label={`Question ${index + 1}${isFlagged ? ', flagged' : ''}, ${status === 'partial' ? 'partially attempted' : status}`} aria-current={index === session.current ? 'step' : undefined} onClick={() => goToQuestion(index)}>{index + 1}{isFlagged && <PlayerIcon name="flag" />}</button>)}
+                {!reviewQuestions.length && <p className="player-review-empty">No questions match these filters.</p>}
+              </div>
+            </div>
+            {reviewFromPagination && <div className="player-review-footer"><Button className="rebrand-button rebrand-button-primary" onClick={finishActivity}>Finish</Button></div>}
+          </section>}
+          <div className={alternativeLayout ? 'question-surface' : undefined} aria-hidden={tool === 'questions'} inert={tool === 'questions' ? '' : undefined}>
           <QuestionAttempts key={`attempts-${question.id}`} question={question} history={history}>{({ summary, details }) => <>
           {!alternativeLayout && <section className="question-attempts" aria-label="Attempts">{summary}{details}</section>}
           <div className={`player-question-content${largeText ? ' large-text' : ''}`}>
@@ -237,10 +285,10 @@ export default function ActivityPlayer({ chapter, section, activity: originalAct
           </div>
         </div>
         <aside className={`player-tools${railOpen ? '' : ' is-collapsed'}`} aria-label="Question tools">
-          {railOpen && <div className="player-tool-buttons"><button type="button" aria-label="Question list" aria-expanded={tool === 'questions'} onClick={() => setTool(tool === 'questions' ? null : 'questions')}><PlayerIcon name="checklist" /></button><button type="button" aria-label="Accessibility options" aria-expanded={tool === 'accessibility'} onClick={() => setTool(tool === 'accessibility' ? null : 'accessibility')}><PlayerIcon name="accessibility" /></button><button type="button" aria-label={flagged ? 'Unflag question' : 'Flag question'} aria-pressed={flagged} onClick={() => updateSession((current) => ({ flags: flagged ? current.flags.filter((id) => id !== question.id) : [...current.flags, question.id] }))}><PlayerIcon name="flag" /></button></div>}
+          {railOpen && <div className="player-tool-buttons"><button type="button" aria-label="Review questions" aria-controls="player-review-panel" aria-expanded={tool === 'questions'} onClick={() => { setReviewFromPagination(false); setTool(tool === 'questions' ? null : 'questions'); }}><PlayerIcon name="checklist" /></button><button type="button" aria-label="Accessibility options" aria-expanded={tool === 'accessibility'} onClick={() => setTool(tool === 'accessibility' ? null : 'accessibility')}><PlayerIcon name="accessibility" /></button><button type="button" aria-label={flagged ? 'Unflag question' : 'Flag question'} aria-pressed={flagged} onClick={() => updateSession((current) => ({ flags: flagged ? current.flags.filter((id) => id !== question.id) : [...current.flags, question.id] }))}><PlayerIcon name="flag" /></button></div>}
           <button type="button" className="player-rail-toggle" aria-label={railOpen ? 'Collapse question tools' : 'Expand question tools'} aria-expanded={railOpen} onClick={() => { setRailOpen(!railOpen); setTool(null); }}><PlayerIcon name="collapse" /></button>
         </aside>
-        {tool && <div className="player-tool-panel"><div className="player-tool-heading"><h2>{tool === 'questions' ? 'Questions' : 'Accessibility'}</h2><button type="button" onClick={() => setTool(null)} aria-label="Close question tools panel">×</button></div>{tool === 'questions' ? <><p>{answered} of {questions.length} answered</p><ol>{questions.map((item, index) => <li key={item.id}><button type="button" onClick={() => goToQuestion(index)}>Question {index + 1}{session.flags.includes(item.id) ? ' · Flagged' : ''}{isQuestionAnswered(item, session.answers[item.id]) ? ' · Answered' : ''}</button></li>)}</ol></> : <label className="player-text-size"><input type="checkbox" checked={largeText} onChange={(event) => setLargeText(event.target.checked)} />Larger question text</label>}</div>}
+        {tool === 'accessibility' && <div className="player-tool-panel"><div className="player-tool-heading"><h2>Accessibility</h2><button type="button" onClick={() => setTool(null)} aria-label="Close question tools panel">×</button></div><label className="player-text-size"><input type="checkbox" checked={largeText} onChange={(event) => setLargeText(event.target.checked)} />Larger question text</label></div>}
         </>}
       </div>
     </div>
@@ -249,9 +297,8 @@ export default function ActivityPlayer({ chapter, section, activity: originalAct
         <select className="player-question-select" aria-label="Go to question" value={session.current} onChange={(event) => goToQuestion(Number(event.target.value))}>
           {questions.map((item, index) => <option key={item.id} value={index}>{index + 1} of {questions.length}{session.flags.includes(item.id) ? ' · Flagged' : ''}</option>)}
         </select>
-        <Button className="rebrand-button rebrand-button-primary player-next" onClick={() => session.current < questions.length - 1 ? goToQuestion(session.current + 1) : setFinishOpen(true)}>{session.current === questions.length - 1 ? 'Finish' : 'Next'}<PlayerIcon name="next" /></Button>
+        <Button className="rebrand-button rebrand-button-primary player-next" onClick={() => { if (session.current < questions.length - 1) goToQuestion(session.current + 1); else { setReviewFromPagination(true); setTool('questions'); } }}>{session.current === questions.length - 1 ? 'Review' : 'Next'}<PlayerIcon name="next" /></Button>
       </nav>}
     {settingsOpen && <ActivitySettingsModal activity={activity} onSave={(updated) => { if (onActivityChange) onActivityChange(updated); else saveActivity(updated); setSettingsOpen(false); }} onClose={() => setSettingsOpen(false)} />}
-    <Modal isOpen={finishOpen} header="Activity preview complete" headerLevel={2} size={ModalSize.medium} onClose={() => setFinishOpen(false)}><p>You have answered {answered} of {questions.length} questions. Your progress is saved in this course preview.</p><Button className="rebrand-button" variant={ButtonVariant.link} onClick={() => setFinishOpen(false)}>Keep reviewing</Button><Button className="rebrand-button rebrand-button-primary" onClick={finish}>{onBack ? backLabel : 'Back to overview'}</Button></Modal>
   </section>;
 }
